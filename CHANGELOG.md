@@ -12,3 +12,6 @@ and versions follow [Semantic Versioning](https://semver.org/).
   `.replay/runs`.
 - `replay logs <tag> --attach`: the same for the app already running on the booted simulator, from the unified log.
 - `replay mcp`: the agent's tools `run_and_collect`, `tail`, `get_run` and `list_runs`, over stdio.
+- Debug logs: `add_debug_log`, `list_debug_logs` and `remove_debug_logs` for the agent, and `replay logs add|list|remove|check`,
+  add tagged log lines to Swift, Kotlin, Java, JavaScript and TypeScript source, marked so removing them leaves
+  the code exactly as it was.

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { SIMULATOR_NAME } from "@codual/replay-runner";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -8,6 +10,7 @@ import { saveRun } from "../src/runs.js";
 import { parseTag } from "../src/tag.js";
 import { registerTools } from "../src/tools.js";
 import { fakeTools, tempFolder } from "./helpers/fake-tools.js";
+import { project } from "./helpers/project.js";
 import {
   BUNDLE_ID,
   buildableApp,
@@ -153,5 +156,66 @@ describe("the agent's tools", () => {
     );
     expect([first, second]).toEqual(["2 older runs not shown.", "Run 3 · 1 line · TASK-123"]);
     expect(rest).toHaveLength(199);
+  });
+
+  it("tells the agent the loop: add debug logs, run, read, then remove them before finishing", async () => {
+    const { tools } = await (await connect(await tempFolder())).listTools();
+    const described = new Map(tools.map((tool) => [tool.name, tool.description ?? ""]));
+    expect([...described.keys()]).toEqual(
+      expect.arrayContaining(["add_debug_log", "list_debug_logs", "remove_debug_logs", "run_and_collect"]),
+    );
+    expect(described.get("add_debug_log")).toContain(
+      "Then call run_and_collect with the same tag, and remove_debug_logs",
+    );
+    expect(described.get("run_and_collect")).toContain("remove them with remove_debug_logs when done");
+    expect(described.get("remove_debug_logs")).toContain("call it before finishing");
+    const addDebugLog = tools.find((tool) => tool.name === "add_debug_log");
+    expect(addDebugLog?.inputSchema.required).toEqual(["tag", "file", "line"]);
+    expect(Object.keys(addDebugLog?.inputSchema.properties ?? {})).toEqual([
+      "tag",
+      "file",
+      "line",
+      "expression",
+      "message",
+    ]);
+  });
+
+  it("add_debug_log, list_debug_logs and remove_debug_logs edit, list and restore the source", async () => {
+    const source = "func pay() {\n    charge()\n}\n";
+    const folder = await project({ "App.swift": source });
+    const client = await connect(folder);
+    const added = await callText(client, "add_debug_log", {
+      tag: "TASK-123",
+      file: "App.swift",
+      line: 2,
+      expression: "total",
+    });
+    const id = /^Added debug log ([0-9a-f]{16}) /.exec(added.text)?.[1];
+    expect(added.text).toBe(
+      `Added debug log ${id} to App.swift:2: let _ = print("[TASK-123] total: \\(total)") // replay-log:${id}`,
+    );
+    expect((await callText(client, "list_debug_logs", { tag: "TASK-123" })).text).toBe(
+      `${id} · TASK-123 · App.swift:2`,
+    );
+    expect((await callText(client, "list_debug_logs", { tag: "OTHER" })).text).toBe("No debug logs.");
+    expect((await callText(client, "remove_debug_logs", {})).text).toBe("Removed 1 debug log.");
+    expect(await readFile(path.join(folder, "App.swift"), "utf8")).toBe(source);
+  });
+
+  it("add_debug_log refuses a message that would break the line, and says why a file is refused", async () => {
+    const client = await connect(await project({ "App.swift": "func pay() {\n}\n" }));
+    const multiLine = await callText(client, "add_debug_log", {
+      tag: "TASK-123",
+      file: "App.swift",
+      line: 1,
+      message: 'one\n") ; evil() //',
+    });
+    expect(multiLine.isError).toBe(true);
+    expect(
+      await callText(client, "add_debug_log", { tag: "TASK-123", file: "../App.swift", line: 1 }),
+    ).toEqual({
+      text: "There is no file ../App.swift in the project.",
+      isError: true,
+    });
   });
 });
