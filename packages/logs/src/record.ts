@@ -6,6 +6,7 @@ import { bootedSimulator } from "./booted-simulator.js";
 import type { LogLine } from "./lines.js";
 import { replayRunner } from "./replay-runner.js";
 import { type Run, saveRun } from "./runs.js";
+import { type RunScreenshots, runScreenshots } from "./screenshots/run-screenshots.js";
 import { type Tag, tagPredicate } from "./tag.js";
 import { timeoutSignal } from "./timeout-signal.js";
 import { unifiedLogLine } from "./unified-log.js";
@@ -67,6 +68,7 @@ interface CaptureContext {
   /** Aborts when the user stops, the app exits or the unified log stops. */
   signal: AbortSignal;
   lines: Collector;
+  screenshots: RunScreenshots;
 }
 
 async function launchAndCapture<T>(
@@ -86,30 +88,42 @@ async function launchAndCapture<T>(
     await simulator.boot(signal);
     await simulator.show(signal);
     await simulator.install(built, signal);
-    const lines = collector(options);
+    const screenshots = runScreenshots(simulator, options);
+    const lines = collector({
+      ...options,
+      onLine: (line) => {
+        screenshots.tagLogged();
+        options.onLine?.(line);
+      },
+    });
     const log = await startUnifiedLog(simulator.udid, tag, lines.add, signal);
     let result: T;
     try {
       result = await captureLaunch(
-        { simulator, bundleId: built.bundleId, tag, log, lines },
+        { simulator, bundleId: built.bundleId, tag, log, lines, screenshots },
         capturing,
         options,
       );
     } finally {
       await log.stop(options.hurry);
     }
-    return { run: await lines.save(folder, tag), result };
+    const run = await lines.save(folder, tag);
+    await screenshots.save(folder, run.id);
+    return { run, result };
   } finally {
     await simulator.release();
   }
 }
 
 /** Starts the UI-test helper against the launched app for the drive, and stops it however the drive ends. */
-async function driveWithHelper<T>({ simulator, bundleId, signal, lines }: CaptureContext, drive: Drive<T>) {
+async function driveWithHelper<T>(
+  { simulator, bundleId, signal, lines, screenshots }: CaptureContext,
+  drive: Drive<T>,
+) {
   const helper = await simulator.startHelper(bundleId, signal);
   const app = {
     screen: helper,
-    screenshot: (file: string) => simulator.screenshot(file, signal),
+    screenshot: (file: string) => screenshots.screenshot(file, signal),
     note: lines.note,
   };
   let result: T;
@@ -130,14 +144,15 @@ interface Capture {
   tag: Tag;
   log: ToolProcess;
   lines: Collector;
+  screenshots: RunScreenshots;
 }
 
 /**
  * Launches the app with its output captured while `capturing` runs; the app exiting or the log stopping aborts it.
- * Then quits the app.
+ * Takes the end screenshot while the app still runs, then quits it.
  */
 async function captureLaunch<T>(
-  { simulator, bundleId, tag, log, lines }: Capture,
+  { simulator, bundleId, tag, log, lines, screenshots }: Capture,
   capturing: Capturing<T>,
   { signal, hurry, onStatus }: RecordOptions,
 ): Promise<T> {
@@ -147,10 +162,18 @@ async function captureLaunch<T>(
     hasLaunched = true;
     lines.add(appOutputLine(raw, tag, Date.now()));
   });
+  // Once the app has quit, the screen is the home screen, not the app's.
+  void launch.exited.then(() => screenshots.stop());
   onStatus?.(`Showing lines with [${tag}].`);
   const ending = new AbortController();
   try {
-    const captured = capturing({ simulator, bundleId, lines, signal: anySignal(signal, ending.signal) });
+    const captured = capturing({
+      simulator,
+      bundleId,
+      lines,
+      screenshots,
+      signal: anySignal(signal, ending.signal),
+    });
     const ended = await Promise.race([
       launch.exited.then((exit) => ({ kind: "app-exited" as const, exit })),
       log.exited.then((exit) => ({ kind: "log-stopped" as const, exit })),
@@ -164,12 +187,14 @@ async function captureLaunch<T>(
     if (ended.kind === "app-exited") ending.abort(new Error(appExitedText(ended.exit)));
     if (ended.kind === "log-stopped") ending.abort(new Error(logStoppedNote(ended.exit)));
     const result = await captured;
+    await screenshots.takeEnd();
     if (ended.kind === "app-exited") onStatus?.(appExitedText(ended.exit));
     if (ended.kind === "log-stopped") lines.note(logStoppedNote(ended.exit));
     else await drainLog(hurry);
     return result;
   } finally {
     ending.abort();
+    await screenshots.stop();
     await launch.stop(hurry);
     // The app may well have quit already.
     await simulator.terminate(bundleId).catch(() => undefined);
