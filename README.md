@@ -7,7 +7,7 @@ Your coding agent's debug loop for mobile apps: tagged logs from the running app
 Tag the log lines for a task, such as `print("[TASK-123] cart total: \(total)")` or
 `logger.info("[TASK-123] paid")`. Replay builds your iOS app, launches it on Codual's own simulator and shows only
 the lines holding `[TASK-123]`, from `print()` and from `Logger`, `os_log` and `NSLog`, as they arrive. Each capture
-is saved as a numbered run in `.replay/runs`, in time order. A time marked `~` is when Replay read the line, not
+is saved as a numbered run in `.replay/runs`, in time order, and kept out of git. A time marked `~` is when Replay read the line, not
 when it was logged: always for `print()`, whose output carries no time, so its order against log lines can be off by
 a moment, and your coding agent can read runs, or start one, over MCP,
 so nobody copies logs by hand.
@@ -79,6 +79,14 @@ Every launched run saves two screenshots of Replay's simulator, scaled down to 4
 first logs, taken after the screen settles, and the last screen, in `.replay/runs/<n>/first-log.png` and `end.png`.
 `compare` shows each run at its first tagged log, or at its end when the tag never logged. Screenshots stay on your
 machine, and attached runs have none.
+
+When the app crashes during a launched run, Replay finds the simulator's crash report for that app and that run in
+`~/Library/Logs/DiagnosticReports`, parsing no more than the first line of other apps' reports, and saves it as
+`.replay/runs/<n>/crash.ips`. The run, `run_and_collect` and `compare` name the crash:
+
+```
+The app crashed: EXC_BAD_ACCESS in CartView.total (CartView.swift:42). Crash report saved with run 9.
+```
 
 The loop: record once → fix → `replay run TASK-123 --steps deck-bug` → `replay compare previous last --markdown` →
 paste the proof.

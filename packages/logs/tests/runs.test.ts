@@ -28,6 +28,27 @@ describe("runs", () => {
     expect(saved).toEqual([{ tag: "TASK-123", lineCount: 2, notes: [] }, lines[1], lines[0]]);
   });
 
+  it("keeps runs out of git, but not the rest of .replay, and leaves an edited .gitignore as it is", async () => {
+    const folder = await tempFolder();
+    await saveRun(folder, tag, lines);
+    const ignore = path.join(runsFolder(folder), ".gitignore");
+    expect(await readFile(ignore, "utf8")).toBe("*\n");
+    await expect(readFile(path.join(folder, ".replay", ".gitignore"))).rejects.toThrow("ENOENT");
+    await writeFile(ignore, "*.log\n");
+    await saveRun(folder, tag, lines);
+    expect(await readFile(ignore, "utf8")).toBe("*.log\n");
+  });
+
+  it("leaves no run behind when saving it fails", async () => {
+    const folder = await tempFolder();
+    const failing = async () => {
+      throw new Error("Disk full.");
+    };
+    await expect(saveRun(folder, tag, lines, [], failing)).rejects.toThrow("Disk full.");
+    expect(await listRuns(folder)).toEqual([]);
+    expect((await saveRun(folder, tag, lines)).id).toBe(1);
+  });
+
   it("numbers runs one after another across tags", async () => {
     const folder = await tempFolder();
     const saved = [];
